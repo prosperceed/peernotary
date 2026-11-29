@@ -1,6 +1,6 @@
 "use client";
 
-import { signWalletMessage } from "@/lib/web3/arcConfig";
+import { extractErrorMessage, signWalletMessage } from "@/lib/web3/arcConfig";
 
 export interface SupabaseWalletUser {
 	id: string;
@@ -165,13 +165,9 @@ export async function supabaseWalletSignin(params: {
 				message?: string;
 				error?: string;
 			};
-			if (errData?.message) {
-				message = errData.message;
-			} else if (errData?.error) {
-				message = errData.error;
-			} else {
-				message = `Sign-in initialization failed with HTTP ${challengeRes.status}. Please try again.`;
-			}
+			message =
+				extractErrorMessage(errData) ||
+				`Sign-in initialization failed with HTTP ${challengeRes.status}. Please try again.`;
 		} catch {
 			message = `Sign-in initialization failed with HTTP ${challengeRes.status}. Please check your connection or restart the dev server.`;
 		}
@@ -206,11 +202,9 @@ export async function supabaseWalletSignin(params: {
 				message?: string;
 				error?: string;
 			};
-			if (errData?.message) {
-				message = errData.message;
-			} else if (errData?.error) {
-				message = errData.error;
-			}
+			const detail = extractErrorMessage(errData);
+			// The server only says AUTHENTICATION_FAILED; keep the readable default then.
+			if (detail && detail !== "AUTHENTICATION_FAILED") message = detail;
 		} catch {
 			// ignore
 		}

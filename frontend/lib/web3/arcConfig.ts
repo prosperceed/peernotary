@@ -438,6 +438,60 @@ function getInjectedProvider(): Eip1193Provider | null {
 }
 
 /**
+ * Pulls a readable message out of anything a wallet may throw. Extensions often
+ * reject with a plain object such as `{ code: 4001, message: "…" }` (sometimes
+ * nested under `data`, `error` or `cause`) rather than an Error, and `String()`
+ * on that gives "[object Object]".
+ */
+export function extractErrorMessage(err: unknown, depth = 0): string {
+	if (typeof err === "string") return err === "[object Object]" ? "" : err;
+	if (!err || typeof err !== "object" || depth > 4) return "";
+	const e = err as Record<string, unknown>;
+	for (const key of ["shortMessage", "message", "reason", "details"]) {
+		const value = e[key];
+		if (typeof value === "string" && value.trim() && value !== "[object Object]") return value;
+	}
+	for (const key of ["data", "error", "cause", "originalError", "message"]) {
+		const nested = extractErrorMessage(e[key], depth + 1);
+		if (nested) return nested;
+	}
+	return "";
+}
+
+/** EIP-1193 / JSON-RPC error code, wherever the wallet put it. */
+export function extractErrorCode(err: unknown, depth = 0): number | undefined {
+	if (!err || typeof err !== "object" || depth > 4) return undefined;
+	const e = err as Record<string, unknown>;
+	if (typeof e.code === "number") return e.code;
+	for (const key of ["data", "error", "cause", "originalError"]) {
+		const nested = extractErrorCode(e[key], depth + 1);
+		if (nested !== undefined) return nested;
+	}
+	return undefined;
+}
+
+/** True when the person declined the prompt; we must not prompt them again. */
+export function isUserRejection(err: unknown): boolean {
+	const message = extractErrorMessage(err).toLowerCase();
+	return (
+		extractErrorCode(err) === 4001 ||
+		message.includes("user rejected") ||
+		message.includes("user denied") ||
+		message.includes("rejected the request") ||
+		message.includes("action_rejected") ||
+		message.includes("cancelled")
+	);
+}
+
+/** Wraps whatever was thrown in a real Error, keeping its message and code. */
+function asError(err: unknown, fallback: string): Error {
+	if (err instanceof Error) return err;
+	const error = new Error(extractErrorMessage(err) || fallback) as Error & { code?: number };
+	error.code = extractErrorCode(err);
+	return error;
+}
+
+/**
  * Resilient message signing that avoids Wagmi v2 stale connector `getChainId is not a function`
  * errors by falling back directly to the browser's EIP-1193 `personal_sign` method.
  */
@@ -450,14 +504,9 @@ export async function signWalletMessage(
 		try {
 			return await wagmiSignAsync({ message, account });
 		} catch (err) {
-			const msg = err instanceof Error ? err.message.toLowerCase() : "";
-			// If user explicitly rejected in wallet, do not prompt a second time
-			if (
-				msg.includes("user rejected") ||
-				msg.includes("user denied") ||
-				msg.includes("action_rejected")
-			) {
-				throw err;
+			// If the person declined in their wallet, do not prompt a second time.
+			if (isUserRejection(err) || extractErrorCode(err) === -32002) {
+				throw asError(err, "You cancelled the request in your wallet.");
 			}
 			// Otherwise (e.g. `connection.connector.getChainId is not a function`), fall through to EIP-1193
 		}
@@ -468,10 +517,15 @@ export async function signWalletMessage(
 		throw new Error("No wallet extension detected. Please install or unlock MetaMask.");
 	}
 
-	const sig = await provider.request({
-		method: "personal_sign",
-		params: [message, account],
-	});
+	let sig: unknown;
+	try {
+		sig = await provider.request({
+			method: "personal_sign",
+			params: [message, account],
+		});
+	} catch (err) {
+		throw asError(err, "Your wallet couldn't sign the message. Unlock it and try again.");
+	}
 
 	if (typeof sig !== "string" || !sig.startsWith("0x")) {
 		throw new Error("Wallet did not return a valid signature.");
@@ -491,9 +545,8 @@ export async function switchToArc(
 			await wagmiSwitchAsync({ chainId: arcChain.id });
 			return;
 		} catch (err) {
-			const msg = err instanceof Error ? err.message.toLowerCase() : "";
-			if (msg.includes("user rejected") || msg.includes("user denied")) {
-				throw err;
+			if (isUserRejection(err)) {
+				throw asError(err, "You cancelled the request in your wallet.");
 			}
 		}
 	}
@@ -561,22 +614,23 @@ export function formatUserFriendlyWalletError(
 		cursor = cursor.cause as typeof walk;
 	}
 
-	const raw =
-		(walk && typeof walk.shortMessage === "string" && walk.shortMessage) ||
-		(err instanceof Error ? err.message : String(err ?? ""));
+	const raw = extractErrorMessage(err);
 	const lower = raw.toLowerCase();
+	const code = extractErrorCode(err);
 
-	if (
-		lower.includes("user rejected") ||
-		lower.includes("user denied") ||
-		lower.includes("action_rejected") ||
-		lower.includes("rejected the request") ||
-		lower.includes("cancelled")
-	) {
+	if (isUserRejection(err)) {
 		return "You cancelled the request in your wallet.";
 	}
 
-	if (lower.includes("already pending") || lower.includes("-32002")) {
+	if (code === 4100) {
+		return "Your wallet hasn't authorised this site. Connect the account in your wallet and try again.";
+	}
+
+	if (lower.includes("not been configured") || lower.includes("onboarding")) {
+		return "Another wallet extension that isn't set up yet answered. Finish setting it up or disable it, then try again.";
+	}
+
+	if (code === -32002 || lower.includes("already pending") || lower.includes("-32002")) {
 		return "A wallet prompt is already open. Please check your wallet extension.";
 	}
 

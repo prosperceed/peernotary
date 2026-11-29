@@ -1,6 +1,6 @@
 import { NETWORK } from "@/lib/env/network";
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthenticatedUser, requireWalletAddress } from "@/lib/auth/wallet";
+import { getAuthenticatedUser } from "@/lib/auth/wallet";
 import { readEscrowTrade } from "@/lib/oracle/escrow";
 import { getOrHydrateSharedTrade, getProviderConfirmedPayment } from "@/lib/trades/tradeStore";
 import { settleAndReleaseEscrowAfterPaymentConfirmed } from "@/lib/payments/flutterwaveServer";
@@ -94,15 +94,8 @@ function assertVerifiedPayment(
 
 async function resolveCallerWallet(request: NextRequest): Promise<string> {
 	const headerAddr = request.headers.get("x-wallet-address")?.trim();
-	try {
-		const user = await getAuthenticatedUser(headerAddr || undefined);
-		return user.walletAddress;
-	} catch {
-		if (headerAddr && /^0x[a-fA-F0-9]{40}$/.test(headerAddr)) {
-			return headerAddr;
-		}
-		return requireWalletAddress();
-	}
+	const user = await getAuthenticatedUser(headerAddr || undefined);
+	return user.walletAddress;
 }
 
 export async function GET(

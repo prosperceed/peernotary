@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHash } from "node:crypto";
+import { flushRecords, recordPaymentEvent, redactProviderData } from "@/lib/records/ledger";
 import {
 	verifyFlutterwaveTransactionServerSide,
 	verifyFlutterwaveWebhookSignature,
@@ -26,6 +27,18 @@ export async function POST(request: NextRequest) {
 				rawBody,
 			})
 		) {
+			// Keep a trace of rejected deliveries that name one of our references.
+			const ref = rawBody.match(/"tx_ref"\s*:\s*"(PN-FLW-[A-Za-z0-9-]{1,80})"/)?.[1];
+			if (ref) {
+				recordPaymentEvent({
+					eventId: `rejected:${ref}:${createHash("sha256").update(rawBody).digest("hex").slice(0, 16)}`,
+					eventType: "webhook.rejected",
+					txRef: ref,
+					status: "IGNORED",
+					error: "Invalid webhook signature",
+				});
+				await flushRecords();
+			}
 			return NextResponse.json(
 				{ error: "INVALID_FLW_WEBHOOK_SIGNATURE" },
 				{ status: 401 },
@@ -58,6 +71,17 @@ export async function POST(request: NextRequest) {
 			createHash("sha256")
 				.update(`${payload.event ?? "charge.completed"}:${flwTxId}:${txRef}:${statusStr}`)
 				.digest("hex");
+
+		recordPaymentEvent({
+			eventId: `webhook:${eventId}`,
+			eventType: `webhook.${payload.event ?? "charge"}`,
+			txRef,
+			flwTxId,
+			signatureVerified: true,
+			status: "RECEIVED",
+			payload: redactProviderData(data),
+		});
+		await flushRecords();
 
 		const attempt = await getOrHydratePaymentAttempt(txRef);
 		if (!attempt) {

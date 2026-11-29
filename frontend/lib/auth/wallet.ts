@@ -104,11 +104,13 @@ const usernameDirectory = new Map<string, string>(); // username -> lowercase wa
 const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function getSessionSecret(): string {
-	return (
-		process.env.WALLET_SESSION_SECRET ||
-		process.env.TLSN_WEBHOOK_SECRET ||
-		"peernotary-default-wallet-session-secret-key"
-	);
+	const secret = process.env.WALLET_SESSION_SECRET || process.env.TLSN_WEBHOOK_SECRET;
+	if (secret) return secret;
+	// A built-in secret would let anyone forge a session cookie in production.
+	if (process.env.NODE_ENV === "production" && process.env.NEXT_PHASE !== "phase-production-build") {
+		throw new Error("WALLET_SESSION_SECRET is not set");
+	}
+	return "local-development-only-session-secret";
 }
 
 function normalizeAddress(value: string): string {
@@ -627,70 +629,10 @@ export async function getAuthenticatedSessionAndUser(
 ): Promise<{ session: AuthSession; user: UserRecord }> {
 	const cookieStore = await cookies();
 	const cookieVal = cookieStore.get(COOKIE_NAME)?.value;
+	// A session exists only after a verified wallet signature (signInWallet). The
+	// x-wallet-address header names the wallet the caller expects; it is never
+	// proof of who they are.
 	if (!cookieVal) {
-		if (expectedAddress && isAddress(expectedAddress)) {
-			const normalized = normalizeAddress(expectedAddress);
-			const user = await resolveOrCreateSupabaseUser(normalized);
-			const now = new Date();
-			const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-			const rawToken = createOpaqueId(32);
-			const tokenHash = hashToken(rawToken);
-
-			const supabaseAccessToken = mintSupabaseWalletJwt({
-				userId: user.id,
-				walletAddress: normalized,
-				username: user.username,
-				chainId: CHAIN_ID,
-				sessionId: user.id,
-				expiresAt,
-			});
-
-			const session: AuthSession = {
-				id: user.id,
-				userId: user.id,
-				address: normalized,
-				chainId: CHAIN_ID,
-				tokenHash,
-				supabaseAccessToken,
-				privileges: [...user.privileges],
-				expiresAt,
-				createdAt: now,
-			};
-
-			inMemorySessions.set(tokenHash, session);
-
-			try {
-				const cookieValue = encodeSignedCookie({
-					rawToken,
-					sessionId: session.id,
-					userId: user.id,
-					walletAddress: normalized,
-					username: user.username,
-					onboardingCompleted: user.onboardingCompleted,
-					chainId: CHAIN_ID,
-					privileges: user.privileges,
-					exp: expiresAt.getTime(),
-				});
-				cookieStore.set(COOKIE_NAME, cookieValue, {
-					httpOnly: true,
-					sameSite: "lax",
-					secure: process.env.NODE_ENV === "production",
-					expires: expiresAt,
-					path: "/",
-				});
-				cookieStore.set(SUPABASE_TOKEN_COOKIE, supabaseAccessToken, {
-					httpOnly: true,
-					sameSite: "lax",
-					secure: process.env.NODE_ENV === "production",
-					expires: expiresAt,
-					path: "/",
-				});
-			} catch {
-				// Cookie write may be omitted in read-only request phases
-			}
-
-			return { session, user };
-		}
 		throw new Error("Authentication required");
 	}
 

@@ -1,4 +1,5 @@
 import { NETWORK } from "@/lib/env/network";
+import { flushRecords, recordAuditEvent, recordPaymentEvent } from "@/lib/records/ledger";
 import { randomUUID } from "node:crypto";
 import { getUsernameForAddress } from "@/lib/auth/wallet";
 import {
@@ -135,12 +136,65 @@ const webhookDeduplicationSet = new Set<string>();
 const tradeAuditStore = new Map<string, TradeAuditEventItem[]>();
 const activePeerOffers: PeerTradeOffer[] = [...initialPeerOffers];
 
-export async function syncTradeToSupabase(trade: SharedTrade): Promise<void> {
+/** Mirrors the database's legal lifecycle transitions (enforce_trade_invariants). */
+const LIFECYCLE_NEXT: Record<string, string[]> = {
+	OPEN: ["AWAITING_PAYMENT", "CANCELLED"],
+	AWAITING_PAYMENT: ["PAYMENT_CONFIRMED", "LATE_PAYMENT_REVIEW", "REFUND_PENDING", "CANCELLED", "DISPUTED"],
+	PAYMENT_CONFIRMED: ["SELLER_PAYOUT_PENDING", "PAYOUT_ON_HOLD", "REFUND_PENDING", "DISPUTED"],
+	SELLER_PAYOUT_PENDING: ["SELLER_PAYOUT_CONFIRMED", "PAYOUT_ON_HOLD", "DISPUTED"],
+	PAYOUT_ON_HOLD: ["SELLER_PAYOUT_PENDING", "SELLER_PAYOUT_CONFIRMED", "REFUND_PENDING", "DISPUTED"],
+	SELLER_PAYOUT_CONFIRMED: ["RELEASE_PENDING", "RELEASE_ON_HOLD", "DISPUTED"],
+	RELEASE_PENDING: ["COMPLETED", "RELEASE_ON_HOLD", "DISPUTED"],
+	RELEASE_ON_HOLD: ["RELEASE_PENDING", "COMPLETED", "DISPUTED"],
+	LATE_PAYMENT_REVIEW: ["PAYMENT_CONFIRMED", "REFUND_PENDING", "DISPUTED"],
+	REFUND_PENDING: ["CANCELLED", "DISPUTED"],
+};
+
+/**
+ * The server can move a trade several states at once (paid and released in one
+ * request) but the database only accepts one legal step at a time, so walk the
+ * shortest legal path from the stored state to the current one.
+ */
+async function walkToState(tradeId: string, target: string): Promise<void> {
+	const filter = `trade_id=eq.${encodeURIComponent(tradeId)}`;
+	const rows = await supabaseServerSelect<{ lifecycle_state: string }>("trades", `${filter}&select=lifecycle_state&limit=1`);
+	const start = rows[0]?.lifecycle_state;
+	if (!start || start === target) return;
+	const queue: string[][] = [[start]];
+	const seen = new Set([start]);
+	while (queue.length) {
+		const path = queue.shift()!;
+		for (const next of LIFECYCLE_NEXT[path[path.length - 1]] ?? []) {
+			if (next === target) {
+				for (const step of [...path.slice(1), next]) {
+					if (!(await supabaseServerUpdate("trades", filter, { lifecycle_state: step }))) return;
+				}
+				return;
+			}
+			if (!seen.has(next)) {
+				seen.add(next);
+				queue.push([...path, next]);
+			}
+		}
+	}
+}
+
+const pendingTradeWrites = new Map<string, Promise<void>>();
+
+/** Writes for one trade run in order; await `flushPaymentWrites()` before returning. */
+export function syncTradeToSupabase(trade: SharedTrade): Promise<void> {
+	const previous = pendingTradeWrites.get(trade.tradeId) ?? Promise.resolve();
+	const next = previous
+		.then(() => writeTrade(trade))
+		.catch((err) => console.error("trade not saved:", err instanceof Error ? err.message : err));
+	pendingTradeWrites.set(trade.tradeId, next);
+	return next;
+}
+
+async function writeTrade(trade: SharedTrade): Promise<void> {
 	const parentListingRef =
 		childTradeToParentListingMap.get(trade.tradeId) || null;
-	await supabaseServerUpsert(
-		"trades",
-		{
+	const row = {
 			trade_id: trade.tradeId,
 			seller_address: trade.sellerAddress.toLowerCase(),
 			buyer_address: trade.buyerAddress ? trade.buyerAddress.toLowerCase() : null,
@@ -164,17 +218,18 @@ export async function syncTradeToSupabase(trade: SharedTrade): Promise<void> {
 			terms_locked: trade.termsLocked ?? true,
 			payment_deadline_at: trade.paymentDeadlineAt || null,
 			chain_id: NETWORK.chainId,
-			escrow_contract_address:
-				process.env.ESCROW_ADDRESS ||
-				"0xAEC65F8De5c5f893c6Cd5f101D290869fFEd9dAe",
+			escrow_contract_address: NETWORK.escrowAddress,
 			release_tx_hash: trade.txHash || null,
 			proof_id_bytes32: trade.proofId || null,
 			parent_listing_ref: parentListingRef,
 			version: trade.version || 1,
-			created_at: new Date().toISOString(),
-		},
-		{ onConflict: "trade_id" },
-	);
+			// created_at is left to the database default, so updates never move it.
+		};
+	const saved = await supabaseServerUpsert("trades", row, { onConflict: "trade_id" });
+	if (saved === null) {
+		await walkToState(trade.tradeId, trade.lifecycleState);
+		await supabaseServerUpsert("trades", row, { onConflict: "trade_id" });
+	}
 }
 
 export function syncListingToSupabase(
@@ -274,7 +329,9 @@ export function persistPaymentAttemptToSupabase(attempt: PaymentAttemptInfo): Pr
 
 /** Waits for every queued payment write. Call before a request handler returns. */
 export async function flushPaymentWrites(): Promise<void> {
+	await Promise.all([...pendingTradeWrites.values()]);
 	await Promise.all([...pendingAttemptWrites.values()]);
+	await flushRecords();
 }
 
 interface PaymentAttemptRow {
@@ -817,17 +874,16 @@ function appendAudit(
 	list.unshift(item);
 	tradeAuditStore.set(trade.tradeId, list);
 
-	void supabaseServerUpsert("trade_audit_events", {
+	recordAuditEvent({
 		id: item.id,
-		trade_uuid: trade.id,
-		trade_id: trade.tradeId,
-		actor_address: actorAddress?.toLowerCase() ?? null,
-		actor_role: actorRole,
-		event_type: eventType,
-		previous_state: previousState ?? null,
-		new_state: newState,
-		metadata: metadata ?? {},
-		created_at: item.createdAt,
+		tradeId: trade.tradeId,
+		actorAddress,
+		actorRole,
+		eventType,
+		previousState,
+		newState,
+		metadata,
+		createdAt: item.createdAt,
 	});
 }
 
@@ -1328,6 +1384,13 @@ export function markPaymentAttemptFailed(txRef: string, reason: string): void {
 	attempt.status = "FAILED";
 	attempt.failureReason = reason;
 	persistPaymentAttemptToSupabase(attempt);
+	recordPaymentEvent({
+		eventId: `charge-failed:${txRef}`,
+		eventType: "charge.failed",
+		txRef,
+		status: "FAILED",
+		error: reason,
+	});
 	const trade = sharedTradesMap.get(attempt.tradeId);
 	if (trade && trade.activeTxRef === txRef && trade.lifecycleState === "AWAITING_PAYMENT") {
 		trade.activeTxRef = undefined;

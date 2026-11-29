@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { Search, ArrowUpRight } from "lucide-react";
+import { useState } from "react";
+import { Search, ArrowUpRight, Copy, Check } from "lucide-react";
 import { ARCSCAN_TX } from "@/lib/web3/arcConfig";
 import { cn } from "@/lib/utils";
+import { formatDateTime } from "@/lib/format";
 import type { TxCategory, UserTransaction } from "@/types";
 
 interface TransactionsTabProps {
@@ -14,6 +16,25 @@ interface TransactionsTabProps {
 	setTxSearch: (search: string) => void;
 	cancellingTradeId: string | null;
 	onCancelTrade: (tradeId: string) => void;
+}
+
+function PaymentRef({ value }: { value: string }) {
+	const [copied, setCopied] = useState(false);
+	return (
+		<button
+			type="button"
+			title={`Copy ${value}`}
+			onClick={() => {
+				navigator.clipboard.writeText(value).catch(() => {});
+				setCopied(true);
+				window.setTimeout(() => setCopied(false), 1400);
+			}}
+			className="inline-flex max-w-[190px] items-center gap-1.5 font-mono text-[11px] text-ink hover:text-accent"
+		>
+			<span className="truncate">{value}</span>
+			{copied ? <Check size={11} className="shrink-0 text-mint" /> : <Copy size={11} className="shrink-0 text-ink-4" />}
+		</button>
+	);
 }
 
 export function TransactionsTab({
@@ -54,7 +75,7 @@ export function TransactionsTab({
 						type="text"
 						value={txSearch}
 						onChange={(e) => setTxSearch(e.target.value)}
-						placeholder="Search by ID or bank..."
+						placeholder="Search ID, bank or reference..."
 						className="w-full pl-8 pr-3 py-2 rounded-full border border-line text-xs text-ink placeholder:text-ink-3 focus:outline-none focus:border-accent"
 					/>
 				</div>
@@ -65,6 +86,8 @@ export function TransactionsTab({
 					<thead>
 						<tr className="border-b border-subtle text-ink-3">
 							<th className="py-3 px-4 font-medium">Trade</th>
+							<th className="py-3 px-4 font-medium">Date &amp; time</th>
+							<th className="py-3 px-4 font-medium">Payment reference</th>
 							<th className="py-3 px-4 font-medium">Type</th>
 							<th className="py-3 px-4 font-medium">Counterparty</th>
 							<th className="py-3 px-4 font-medium">Rail</th>
@@ -77,7 +100,7 @@ export function TransactionsTab({
 					<tbody className="divide-y divide-subtle">
 						{transactions.length === 0 ? (
 							<tr>
-								<td colSpan={8} className="py-8 text-center text-ink-3">
+								<td colSpan={10} className="py-8 text-center text-ink-3">
 									No transactions found matching your filter criteria.
 								</td>
 							</tr>
@@ -89,6 +112,18 @@ export function TransactionsTab({
 								>
 									<td className="py-3 px-4 font-mono font-semibold text-ink">
 										#{tx.tradeId}
+									</td>
+									<td className="whitespace-nowrap py-3 px-4 text-ink">
+										<div>{formatDateTime(tx.createdAt)}</div>
+										{tx.paidAt && (
+											<div className="text-[11px] text-mint">Paid {formatDateTime(tx.paidAt)}</div>
+										)}
+									</td>
+									<td className="py-3 px-4">
+										{tx.paymentRef ? <PaymentRef value={tx.paymentRef} /> : <span className="text-ink-3">—</span>}
+										{tx.flwTxId ? (
+											<div className="font-mono text-[11px] text-ink-3">FLW #{tx.flwTxId}</div>
+										) : null}
 									</td>
 									<td className="py-3 px-4 capitalize font-semibold text-ink-2">
 										{tx.type}

@@ -766,7 +766,8 @@ export default function UserDashboard() {
 					tx.id.toLowerCase().includes(q);
 				const matchCounterparty = tx.counterparty.toLowerCase().includes(q);
 				const matchBank = tx.bankName.toLowerCase().includes(q);
-				if (!matchId && !matchCounterparty && !matchBank) return false;
+				const matchRef = tx.paymentRef?.toLowerCase().includes(q) ?? false;
+				if (!matchId && !matchCounterparty && !matchBank && !matchRef) return false;
 			}
 			return true;
 		});

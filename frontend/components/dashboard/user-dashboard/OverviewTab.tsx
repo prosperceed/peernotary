@@ -16,6 +16,7 @@ import {
 	Wallet,
 } from "lucide-react";
 import { cn, RATE } from "@/lib/utils";
+import { formatDateTime } from "@/lib/format";
 import { useMonierateRate } from "@/hooks/useMonierateRate";
 import type { PeerTradeOffer, UserTransaction, UserTrustSummary } from "@/types";
 
@@ -248,6 +249,7 @@ export function OverviewTab({
 												</div>
 												<div className="truncate text-xs text-ink-3">
 													{tx.counterparty} · {tx.bankName}
+													{tx.createdAt ? ` · ${formatDateTime(tx.createdAt)}` : ""}
 												</div>
 											</div>
 										</div>

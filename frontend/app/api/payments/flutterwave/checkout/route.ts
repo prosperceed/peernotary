@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth/wallet";
 import { initializeFlutterwaveStandardCheckout } from "@/lib/payments/flutterwaveServer";
-import { getSharedTrade, getOrHydrateSharedTrade } from "@/lib/trades/tradeStore";
+import { flushPaymentWrites, getSharedTrade, getOrHydrateSharedTrade } from "@/lib/trades/tradeStore";
 
 export async function POST(request: NextRequest) {
 	try {
@@ -28,6 +28,7 @@ export async function POST(request: NextRequest) {
 		});
 
 		const trade = getSharedTrade(tradeId);
+		await flushPaymentWrites();
 
 		return NextResponse.json({
 			ok: true,

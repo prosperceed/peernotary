@@ -125,6 +125,10 @@ export interface UserTransaction {
 	txHash: string;
 	proofId?: string;
 	timestamp: string;
+	/** ISO times and reference from the database records. */
+	createdAt?: string;
+	paidAt?: string;
+	paymentRef?: string;
 }
 
 export interface PeerTradeOffer {

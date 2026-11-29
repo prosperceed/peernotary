@@ -2,6 +2,7 @@ import "server-only";
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { oracleSettleToBuyer, paymentProofId } from "@/lib/oracle/escrow";
+import { flushRecords, recordEscrowOperation, recordPaymentEvent, redactProviderData } from "@/lib/records/ledger";
 import { getPaymentMode, getServerNetworkSecrets, type PaymentMode } from "@/lib/env/serverSecrets";
 import {
 	completePeerTrade,
@@ -189,9 +190,32 @@ export async function initializeFlutterwaveStandardCheckout(params: {
 				title: `PeerNotary order #${params.tradeId}`,
 				description: `Payment for escrow order #${params.tradeId}`,
 			},
+		}).catch(async (err: unknown) => {
+			recordPaymentEvent({
+				eventId: `checkout-failed:${attempt.txRef}:${Date.now()}`,
+				eventType: "checkout.failed",
+				txRef: attempt.txRef,
+				status: "FAILED",
+				payload: { trade_id: params.tradeId },
+				error: err instanceof Error ? err.message : String(err),
+			});
+			await flushRecords();
+			throw err;
 		});
 		attempt.checkoutUrl = link;
 		await persistPaymentAttemptToSupabase(attempt);
+		recordPaymentEvent({
+			eventId: `checkout-created:${attempt.txRef}`,
+			eventType: "checkout.created",
+			txRef: attempt.txRef,
+			status: "PROCESSED",
+			payload: {
+				trade_id: params.tradeId,
+				amount: minorUnitsToDecimalString(attempt.expectedAmountMinor),
+				currency: attempt.expectedCurrency,
+			},
+		});
+		await flushRecords();
 		// Never send a buyer to pay for something that can't be tracked: without the
 		// record, another server instance couldn't match the payment and release.
 		if (attempt.saved === false) {
@@ -272,6 +296,15 @@ export async function verifyFlutterwaveTransactionServerSide(params: {
 				const verifiedCurrency = payload.data.currency ?? "NGN";
 				const verifiedId =
 					payload.data.id ?? params.flwTransactionId ?? Date.now();
+
+				recordPaymentEvent({
+					eventId: `verify:${params.txRef}:${verifiedId}`,
+					eventType: "transaction.verified",
+					txRef: params.txRef,
+					flwTxId: verifiedId,
+					status: "PROCESSED",
+					payload: redactProviderData(payload.data),
+				});
 
 				const record = recordVerifiedFlutterwavePayment({
 					tradeId: params.tradeId,
@@ -376,16 +409,39 @@ export async function settleAndReleaseEscrowAfterPaymentConfirmed(params: {
 	}
 	const usdcUnits = BigInt(trade.usdcAmountUnits);
 
-	const settled = await oracleSettleToBuyer({
-		listingId,
-		buyerAddress: buyerWallet,
-		amountUnits: usdcUnits,
-		proofId: proofIdBytes32,
-	});
+	let settled: Awaited<ReturnType<typeof oracleSettleToBuyer>>;
+	try {
+		settled = await oracleSettleToBuyer({
+			listingId,
+			buyerAddress: buyerWallet,
+			amountUnits: usdcUnits,
+			proofId: proofIdBytes32,
+		});
+	} catch (err) {
+		recordEscrowOperation({
+			tradeId: params.tradeId,
+			type: "ORACLE_RELEASE",
+			key: proofIdBytes32,
+			proofId: proofIdBytes32,
+			status: "FAILED",
+			failureReason: err instanceof Error ? err.message : String(err),
+		});
+		await flushRecords();
+		throw err;
+	}
 	const releaseTxHash = settled.transactionHash ?? trade.txHash ?? undefined;
 	if (!releaseTxHash && !settled.alreadyCompleted) {
 		throw new Error("On-chain escrow settlement did not return a transaction hash");
 	}
+	recordEscrowOperation({
+		tradeId: params.tradeId,
+		type: "ORACLE_RELEASE",
+		key: proofIdBytes32,
+		proofId: proofIdBytes32,
+		status: "CONFIRMED",
+		// Only the hash of this release; never a fallback such as the deposit hash.
+		txHash: settled.transactionHash ?? undefined,
+	});
 
 	// 3. Complete escrow release lifecycle and update order
 	try {
@@ -405,6 +461,7 @@ export async function settleAndReleaseEscrowAfterPaymentConfirmed(params: {
 		proofId: proofIdBytes32,
 		txHash: releaseTxHash,
 	});
+	await flushPaymentWrites();
 
 	return getSharedTrade(params.tradeId) || trade;
 }

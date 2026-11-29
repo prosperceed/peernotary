@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Activity, ChevronRight, CircleUserRound, LayoutDashboard, Network, Search, ShieldAlert, Users, CalendarDays } from "lucide-react";
+import { Activity, FileText, ChevronRight, CircleUserRound, LayoutDashboard, Network, Search, ShieldAlert, Users, CalendarDays } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
 import { useAccount } from "wagmi";
@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 const navigation = [
 	{ href: "/dev", label: "Overview", keywords: "dashboard liquidity treasury network activity", icon: LayoutDashboard },
 	{ href: "/dev/users", label: "Users & access", keywords: "wallets identity permissions accounts", icon: Users },
+	{ href: "/dev/records", label: "Records", keywords: "transactions compliance disputes payments reference export csv failures history", icon: FileText },
 	{ href: "/dev/operations", label: "Operations", keywords: "transactions settlement escrow payments", icon: Activity },
 	{ href: "/dev/diagnostics", label: "Escrow & TLSN", keywords: "health checks verifier tlsn dependencies", icon: Network },
 	{ href: "/dev/audit", label: "Audit trail", keywords: "governance decisions history events", icon: ShieldAlert },

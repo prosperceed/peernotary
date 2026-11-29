@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth/wallet";
 import { verifyEscrowTx } from "@/lib/oracle/escrow";
+import { recordEscrowOperation } from "@/lib/records/ledger";
 import { settleAndReleaseEscrowAfterPaymentConfirmed } from "@/lib/payments/flutterwaveServer";
 import { cancelOrderSafely, reconcilePayments } from "@/lib/payments/watcher";
 import {
+	flushPaymentWrites,
 	getProviderConfirmedPayment,
 	getPaymentAttemptByRef,
 	getSharedTrade,
@@ -20,20 +22,23 @@ export async function GET(
 	{ params }: { params: Promise<{ tradeId: string }> },
 ) {
 	try {
+		// Order details include payment references and history: parties only.
 		const expectedAddress = request.headers.get("x-wallet-address") || undefined;
-		if (expectedAddress) {
-			try {
-				await getAuthenticatedUser(expectedAddress);
-			} catch {
-				// Proceed with trade lookup even if session challenge signature is pending
-			}
-		}
+		const viewer = (await getAuthenticatedUser(expectedAddress)).walletAddress.toLowerCase();
 		const { tradeId } = await params;
 
 		reconcileExpiredTrades();
-		const trade = await getOrHydrateSharedTrade(tradeId, expectedAddress);
+		const trade = await getOrHydrateSharedTrade(tradeId, viewer);
 		if (!trade) {
 			return NextResponse.json({ error: "TRADE_NOT_FOUND" }, { status: 404 });
+		}
+		// An open listing has no buyer yet; anyone signed in may see it.
+		if (
+			trade.lifecycleState !== "OPEN" &&
+			trade.sellerAddress.toLowerCase() !== viewer &&
+			trade.buyerAddress?.toLowerCase() !== viewer
+		) {
+			return NextResponse.json({ error: "NOT_A_PARTY" }, { status: 403 });
 		}
 
 		// Nudge the payment watcher for this order (throttled, non-blocking) so a
@@ -54,7 +59,8 @@ export async function GET(
 	} catch (err) {
 		const message =
 			err instanceof Error ? err.message : "Failed to load trade lifecycle";
-		return NextResponse.json({ error: message }, { status: 500 });
+		const status = message.includes("Authentication") || message.includes("mismatch") ? 401 : 500;
+		return NextResponse.json({ error: message }, { status });
 	}
 }
 
@@ -179,6 +185,13 @@ export async function POST(
 						throw new Error("TX_NOT_VERIFIED: that transaction is not a release for this order");
 					}
 					resolvedTxHash = body.txHash;
+					recordEscrowOperation({
+						tradeId,
+						type: "SELLER_RELEASE",
+						key: body.txHash,
+						status: "CONFIRMED",
+						txHash: body.txHash,
+					});
 				} else if (sharedTrade.txHash && sharedTrade.lifecycleState === "COMPLETED") {
 					resolvedTxHash = sharedTrade.txHash;
 				} else {
@@ -224,6 +237,7 @@ export async function POST(
 				);
 		}
 
+		await flushPaymentWrites();
 		return NextResponse.json({
 			ok: true,
 			trade: updatedTrade ?? null,

@@ -3,10 +3,7 @@ import { getAuthenticatedSessionAndUser } from "@/lib/auth/wallet";
 
 export async function GET(request: NextRequest) {
 	try {
-		const expectedAddress =
-			request.headers.get("x-wallet-address") ||
-			request.nextUrl.searchParams.get("address") ||
-			undefined;
+		const expectedAddress = request.headers.get("x-wallet-address") || undefined;
 		const { session, user } =
 			await getAuthenticatedSessionAndUser(expectedAddress);
 		return NextResponse.json({

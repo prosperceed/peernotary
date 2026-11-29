@@ -47,6 +47,36 @@ while the buyer's payment window is open.
 
 Payments that arrive after the window go to `LATE_PAYMENT_REVIEW`. Under- or over-payments are held.
 
+## Sign-in
+
+A session exists only after the wallet signs a single-use challenge (`/api/auth/nonce`, then
+`/api/auth/verify`). The `x-wallet-address` header only names the wallet a request expects; it is
+never proof of identity. Set `WALLET_SESSION_SECRET` (production refuses to run sign-in without it or
+`TLSN_WEBHOOK_SECRET`), and change it to sign everyone out.
+
+## Records, compliance and disputes
+
+Users see each order's creation time, payment time and payment reference under Orders.
+
+Admins (`SUPER_ADMIN_WALLETS`) have **/dev/records**: search by order, wallet, payment reference or
+transaction hash, filter by state, date or problems only, open the full history of an order, and
+export the filtered list as CSV.
+
+| Table | Holds |
+|---|---|
+| `trades` | parties, amounts, rate, bank (masked), states, deadline, release hash |
+| `payment_attempts` | reference, Flutterwave transaction id, amounts, status, failure reason, verified time |
+| `payment_events` | checkouts created or failed, webhooks (including rejected ones), verifications, failed charges |
+| `escrow_operations` | every release attempt, with its transaction hash or failure reason |
+| `trade_audit_events` | every state change; the database forbids editing or deleting them |
+| `admin_action_log` | which admin viewed or exported records |
+
+Financial rows can't be deleted. Provider data is trimmed: no full card numbers, no IP addresses.
+Set retention and access rules that meet your data protection obligations.
+
+Apply **all** migrations in `supabase/migrations/`; `admin_action_log` and `admin_user_controls`
+come from `20261120000006`.
+
 ## Repository layout
 
 ```text

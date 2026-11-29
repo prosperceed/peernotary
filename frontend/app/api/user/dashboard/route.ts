@@ -52,8 +52,10 @@ import {
 	submitGuarantorCommitment,
 	takePeerOffer,
 	verifyStrongerIdentity,
+	flushPaymentWrites,
 } from "@/lib/trades/tradeStore";
 import { cancelOrderSafely } from "@/lib/payments/watcher";
+import { withRecordDetails } from "@/lib/records/history";
 
 export async function GET(request: NextRequest) {
 	try {
@@ -162,7 +164,7 @@ export async function GET(request: NextRequest) {
 				createdAt: user.createdAt,
 				lastAuthenticatedAt: user.lastAuthenticatedAt,
 			},
-			transactions,
+			transactions: await withRecordDetails(transactions),
 			peerOffers: await liveOffers(),
 			trustSummary: getUserTrustSummary(current),
 			queueEntries: getUserQueueEntries(current),
@@ -243,11 +245,12 @@ export async function POST(request: NextRequest) {
 					rateNgn: typeof body.rateNgn === "number" && body.rateNgn > 0 ? body.rateNgn : undefined,
 				});
 
+				await flushPaymentWrites();
 				return NextResponse.json({
 					ok: true,
 					offer,
 					transaction,
-					transactions: getUserLedger(current),
+					transactions: await withRecordDetails(getUserLedger(current)),
 					peerOffers: await liveOffers(),
 					trustSummary: getUserTrustSummary(current),
 					queueEntries: getUserQueueEntries(current),
@@ -279,12 +282,13 @@ export async function POST(request: NextRequest) {
 					body.txHash,
 					reqUsdc,
 				);
+				await flushPaymentWrites();
 				return NextResponse.json({
 					ok: true,
 					executionMode: result.executionMode,
 					activeTradeId: result.sharedTrade?.tradeId ?? null,
 					queueEntry: result.queueEntry ?? null,
-					transactions: getUserLedger(current),
+					transactions: await withRecordDetails(getUserLedger(current)),
 					peerOffers: await liveOffers(),
 					trustSummary: getUserTrustSummary(current),
 					queueEntries: getUserQueueEntries(current),
@@ -305,10 +309,11 @@ export async function POST(request: NextRequest) {
 					body.queueRef,
 					body.cancelReason,
 				);
+				await flushPaymentWrites();
 				return NextResponse.json({
 					ok: true,
 					cancelled,
-					transactions: getUserLedger(current),
+					transactions: await withRecordDetails(getUserLedger(current)),
 					peerOffers: await liveOffers(),
 					trustSummary: getUserTrustSummary(current),
 					queueEntries: getUserQueueEntries(current),
@@ -326,11 +331,12 @@ export async function POST(request: NextRequest) {
 					user.walletAddress,
 					body.queueRef,
 				);
+				await flushPaymentWrites();
 				return NextResponse.json({
 					ok: true,
 					executionMode: "ACTIVE_SLOT",
 					activeTradeId: activated.sharedTrade.tradeId,
-					transactions: getUserLedger(current),
+					transactions: await withRecordDetails(getUserLedger(current)),
 					peerOffers: await liveOffers(),
 					trustSummary: getUserTrustSummary(current),
 					queueEntries: getUserQueueEntries(current),
@@ -349,10 +355,11 @@ export async function POST(request: NextRequest) {
 					user.walletAddress,
 					body.cancelReason,
 				);
+				await flushPaymentWrites();
 				return NextResponse.json({
 					ok: true,
 					cancelled,
-					transactions: getUserLedger(current),
+					transactions: await withRecordDetails(getUserLedger(current)),
 					peerOffers: await liveOffers(),
 					trustSummary: getUserTrustSummary(current),
 					queueEntries: getUserQueueEntries(current),
@@ -376,6 +383,7 @@ export async function POST(request: NextRequest) {
 					body.guarantorAddress,
 					maxBacked,
 				);
+				await flushPaymentWrites();
 				return NextResponse.json({
 					ok: true,
 					trustSummary,
@@ -389,6 +397,7 @@ export async function POST(request: NextRequest) {
 
 		if (body.action === "verify_identity") {
 			const trustSummary = verifyStrongerIdentity(user.walletAddress);
+			await flushPaymentWrites();
 			return NextResponse.json({
 				ok: true,
 				trustSummary,
@@ -403,9 +412,10 @@ export async function POST(request: NextRequest) {
 				});
 			}
 
+			await flushPaymentWrites();
 			return NextResponse.json({
 				ok: true,
-				transactions: getUserLedger(current),
+				transactions: await withRecordDetails(getUserLedger(current)),
 				peerOffers: await liveOffers(),
 				trustSummary: getUserTrustSummary(current),
 				queueEntries: getUserQueueEntries(current),

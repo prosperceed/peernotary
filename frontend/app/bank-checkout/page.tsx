@@ -122,7 +122,7 @@ function friendlyPaymentError(raw: string | undefined): string {
 
 function CheckoutSkeleton() {
 	return (
-		<div className="mx-auto max-w-6xl animate-pulse space-y-6">
+		<div className="mx-auto max-w-9xl animate-pulse space-y-6">
 			<div className="space-y-2">
 				<div className="h-4 w-14 rounded bg-subtle" />
 				<div className="h-7 w-56 rounded bg-subtle" />
@@ -688,7 +688,7 @@ function BankCheckoutContent() {
 	const statusLabel = currentLifecycle.replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 
 	return (
-		<div className="mx-auto max-w-6xl space-y-6">
+		<div className="mx-auto max-w-9xl space-y-6">
 			{/* Header */}
 			<div className="flex flex-wrap items-end justify-between gap-4">
 				<div>

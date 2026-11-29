@@ -11,6 +11,11 @@ const config = {
 	],
 	theme: {
 		extend: {
+			// Continues Tailwind's 5xl/6xl/7xl scale; 9xl is the app's page width.
+			maxWidth: {
+				"8xl": "88rem",
+				"9xl": "96rem",
+			},
 			/*
 			 * White canvas with a soft periwinkle wash. Navy ink scale, one
 			 * royal-blue accent. Status colours use Tailwind's amber/red scales.

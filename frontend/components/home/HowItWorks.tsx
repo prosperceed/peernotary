@@ -186,7 +186,7 @@ function StepCard({ step, index }: { step: (typeof STEPS)[number]; index: number
 export default function HowItWorks() {
 	return (
 		<section id="how-it-works" className="relative scroll-mt-24 overflow-hidden px-4 py-24">
-			<div className="relative mx-auto max-w-6xl">
+			<div className="relative mx-auto max-w-9xl">
 				<motion.div
 					className="mb-14 text-center"
 					initial={{ opacity: 0, y: 24 }}

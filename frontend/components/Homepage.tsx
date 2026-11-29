@@ -241,7 +241,7 @@ export default function Homepage() {
 			{/* Hero */}
 			<section className="relative">
 				<WaveLines className="pointer-events-none absolute inset-x-0 top-[34%] h-[420px] w-full" />
-				<div className="relative mx-auto grid max-w-6xl items-center gap-12 px-6 pb-16 pt-12 md:pt-20 lg:grid-cols-[1.08fr_1fr] lg:gap-8 lg:pb-20">
+				<div className="relative mx-auto grid max-w-9xl items-center gap-12 px-6 pb-16 pt-12 md:pt-20 lg:grid-cols-[1.08fr_1fr] lg:gap-8 lg:pb-20">
 					<motion.div variants={stagger} initial={reduce ? false : "hidden"} animate="show">
 						<motion.h1
 							variants={fadeUp}
@@ -273,7 +273,7 @@ export default function Homepage() {
 
 				{/* Built on */}
 				<motion.div
-					className="relative mx-auto max-w-6xl px-6 pb-20"
+					className="relative mx-auto max-w-9xl px-6 pb-20"
 					initial={reduce ? false : { opacity: 0, y: 14 }}
 					whileInView={{ opacity: 1, y: 0 }}
 					viewport={{ once: true }}
@@ -291,7 +291,7 @@ export default function Homepage() {
 			</section>
 
 			{/* Features */}
-			<section className="mx-auto max-w-6xl px-6 py-20">
+			<section className="mx-auto max-w-9xl px-6 py-20">
 				<div className="grid items-center gap-14 lg:grid-cols-[1.05fr_1fr]">
 					<div className="grid gap-5 sm:grid-cols-2">
 						{FEATURES.map(({ icon: Icon, tone, title, body }, i) => (

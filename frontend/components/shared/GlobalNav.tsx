@@ -489,7 +489,7 @@ export default function GlobalNav() {
 
 	return (
 		<header className="sticky top-0 z-50 border-b border-transparent bg-white/80 backdrop-blur-md supports-[backdrop-filter]:bg-white/70">
-			<div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-6">
+			<div className="mx-auto flex h-16 max-w-9xl items-center justify-between gap-3 px-6">
 				<div className="flex min-w-0 items-center gap-3 sm:gap-5">
 					<Link href="/" className="font-display text-[17px] font-bold tracking-tight text-ink">
 						PeerNotary

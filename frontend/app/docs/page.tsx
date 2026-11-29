@@ -113,7 +113,7 @@ export default function DocsPage() {
 	const explorer = NETWORK.explorerUrl;
 	return (
 		<div className="flex min-h-screen flex-col">
-			<div className="mx-auto grid w-full max-w-6xl flex-1 gap-10 px-6 pb-24 pt-10 lg:grid-cols-[200px_minmax(0,1fr)]">
+			<div className="mx-auto grid w-full max-w-9xl flex-1 gap-10 px-6 pb-24 pt-10 lg:grid-cols-[200px_minmax(0,1fr)]">
 				{/* Side nav */}
 				<aside className="hidden lg:block">
 					<nav className="sticky top-24 space-y-0.5 text-sm">

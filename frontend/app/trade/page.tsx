@@ -114,7 +114,7 @@ export default function TradePage() {
 
 	return (
 		<div className="min-h-screen py-6 sm:py-10 px-3 sm:px-6">
-			<div className="max-w-[1380px] w-full mx-auto space-y-6">
+			<div className="max-w-9xl w-full mx-auto space-y-6">
 				{/* Top Header Strip */}
 				<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-line">
 					<div>

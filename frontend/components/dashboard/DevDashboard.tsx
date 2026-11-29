@@ -33,7 +33,11 @@ export default function DevDashboard() {
 				return;
 			}
 			setOverview((await overviewResponse.json()) as AdminOverview);
-			if (analyticsResponse.ok) setAnalytics((await analyticsResponse.json()) as AdminAnalytics);
+			setAnalytics(
+				analyticsResponse.ok
+					? ((await analyticsResponse.json()) as AdminAnalytics)
+					: { ...emptyAnalytics, error: `Traffic data failed to load (HTTP ${analyticsResponse.status}).` },
+			);
 		} catch {
 			setError("The admin data service is temporarily unavailable.");
 		} finally { setLoading(false); }

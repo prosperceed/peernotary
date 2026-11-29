@@ -37,4 +37,6 @@ export interface AdminAnalytics {
 	regions: { region: string; pageviews: number; visitors: number }[];
 	totalVisitors: number;
 	totalPageviews: number;
+	/** Why traffic data could not be loaded, when it couldn't. */
+	error?: string;
 }

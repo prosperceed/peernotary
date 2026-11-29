@@ -70,12 +70,18 @@ export the filtered list as CSV.
 | `escrow_operations` | every release attempt, with its transaction hash or failure reason |
 | `trade_audit_events` | every state change; the database forbids editing or deleting them |
 | `admin_action_log` | which admin viewed or exported records |
+| `user_activity_log` | sign-ins (failed ones too), sign-outs, username changes; hashed IP |
 
 Financial rows can't be deleted. Provider data is trimmed: no full card numbers, no IP addresses.
 Set retention and access rules that meet your data protection obligations.
 
-Apply **all** migrations in `supabase/migrations/`; `admin_action_log` and `admin_user_controls`
-come from `20261120000006`.
+Apply **all** migrations in `supabase/migrations/` in filename order.
+`20261129000007_user_tracking_and_records.sql` creates the admin and activity tables (including
+those from `20261120000006`) and the `admin_user_directory` view, one row per wallet:
+
+```sql
+SELECT * FROM public.admin_user_directory ORDER BY last_authenticated_at DESC NULLS LAST;
+```
 
 ## Repository layout
 

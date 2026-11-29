@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { recordAuthenticationFailure, signInWallet } from "@/lib/auth/wallet";
+import { recordUserActivity } from "@/lib/records/activity";
 
 export async function POST(request: NextRequest) {
+	let claimedAddress = "";
 	try {
 		const body: unknown = await request.json();
 		if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -15,7 +17,9 @@ export async function POST(request: NextRequest) {
 		) {
 			return NextResponse.json({ error: "MALFORMED_REQUEST" }, { status: 400 });
 		}
+		claimedAddress = address;
 		const { session, user } = await signInWallet(address, nonce, signature);
+		await recordUserActivity(request, { type: "SIGN_IN", walletAddress: session.address, profileId: user.id });
 		return NextResponse.json({
 			authenticated: true,
 			session: {
@@ -33,8 +37,16 @@ export async function POST(request: NextRequest) {
 				privileges: user.privileges,
 			},
 		});
-	} catch {
+	} catch (err) {
 		await recordAuthenticationFailure();
+		// The address is only what the caller claimed: the signature did not check out.
+		if (claimedAddress) {
+			await recordUserActivity(request, {
+				type: "SIGN_IN_FAILED",
+				walletAddress: claimedAddress,
+				metadata: { reason: err instanceof Error ? err.message.slice(0, 200) : "unknown" },
+			});
+		}
 		return NextResponse.json({ error: "AUTHENTICATION_FAILED" }, { status: 401 });
 	}
 }

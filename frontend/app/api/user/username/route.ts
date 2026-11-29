@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { recordUserActivity } from "@/lib/records/activity";
 import { getAuthenticatedUser, setWalletUsername } from "@/lib/auth/wallet";
 
 export async function GET(request: NextRequest) {
@@ -28,6 +29,14 @@ export async function PUT(request: NextRequest) {
 			username: body.username,
 			skipOnboarding: body.skipOnboarding,
 		});
+		if (body.username) {
+			await recordUserActivity(request, {
+				type: "USERNAME_SET",
+				walletAddress: updated.walletAddress,
+				profileId: updated.id,
+				metadata: { username: updated.username },
+			});
+		}
 
 		return NextResponse.json({
 			ok: true,

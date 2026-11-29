@@ -31,3 +31,4 @@ async function handle(request: NextRequest) {
 export const GET = handle;
 export const POST = handle;
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;

@@ -1,17 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/lib/auth/wallet";
-import { oracleSettleToBuyer, paymentProofId, verifyEscrowTx } from "@/lib/oracle/escrow";
+import { verifyEscrowTx } from "@/lib/oracle/escrow";
 import { settleAndReleaseEscrowAfterPaymentConfirmed } from "@/lib/payments/flutterwaveServer";
-import { reconcilePayments } from "@/lib/payments/watcher";
+import { cancelOrderSafely, reconcilePayments } from "@/lib/payments/watcher";
 import {
-	cancelPeerTradeUser,
 	getProviderConfirmedPayment,
 	getPaymentAttemptByRef,
 	getSharedTrade,
 	getOrHydrateSharedTrade,
 	getTradeAuditEvents,
 	reconcileExpiredTrades,
-	resolveOnChainListingId,
 	transitionEscrowReleaseState,
 	transitionSellerPayoutState,
 	transitionTradeRefundState,
@@ -116,11 +114,7 @@ export async function POST(
 
 		switch (body.operation) {
 			case "cancel":
-				updatedTrade = cancelPeerTradeUser(
-					tradeId,
-					user.walletAddress,
-					body.reason,
-				);
+				updatedTrade = await cancelOrderSafely(tradeId, user.walletAddress, body.reason);
 				break;
 			case "payout_initiate":
 				updatedTrade = transitionSellerPayoutState(tradeId, "initiate");
@@ -173,9 +167,16 @@ export async function POST(
 				let resolvedProofId = sharedTrade.proofId;
 
 				if (body.txHash) {
-					// Client says it released on-chain itself: prove it on Arc.
-					if (!(await verifyEscrowTx(body.txHash, ["TradeCompleted"]))) {
-						throw new Error("TX_NOT_VERIFIED: transaction is not a confirmed escrow release on Arc");
+					// The seller says they released from their own wallet: prove it on Arc,
+					// and that the release paid this order's buyer this order's amount.
+					const matches =
+						!!sharedTrade.buyerAddress &&
+						(await verifyEscrowTx(body.txHash, ["TradeCompleted"], {
+							buyer: sharedTrade.buyerAddress,
+							amountUnits: BigInt(sharedTrade.usdcAmountUnits),
+						}));
+					if (!matches) {
+						throw new Error("TX_NOT_VERIFIED: that transaction is not a release for this order");
 					}
 					resolvedTxHash = body.txHash;
 				} else if (sharedTrade.txHash && sharedTrade.lifecycleState === "COMPLETED") {
@@ -192,25 +193,11 @@ export async function POST(
 						});
 						break;
 					}
-					if (!isSeller) {
-						throw new Error(
-							"PAYMENT_NOT_CONFIRMED_BY_PROVIDER: the payment provider hasn't confirmed this payment yet",
-						);
-					}
-					// The seller chose to release their own USDC without a provider payment.
-					const listingId = resolveOnChainListingId(tradeId);
-					if (listingId === null || !sharedTrade.buyerAddress) {
-						throw new Error("This trade has no on-chain escrow to release");
-					}
-					const proof = paymentProofId("SELLER-RELEASE", tradeId, sharedTrade.activeTxRef ?? sharedTrade.id);
-					const settled = await oracleSettleToBuyer({
-						listingId,
-						buyerAddress: sharedTrade.buyerAddress,
-						amountUnits: BigInt(sharedTrade.usdcAmountUnits),
-						proofId: proof,
-					});
-					resolvedTxHash = settled.transactionHash ?? sharedTrade.txHash;
-					resolvedProofId = settled.proofIdUsed ?? proof;
+					// Nobody, seller included, can release through the app without it:
+					// a forged receipt must never move USDC.
+					throw new Error(
+						"PAYMENT_NOT_CONFIRMED_BY_PROVIDER: the payment provider hasn't confirmed this payment yet",
+					);
 				}
 
 				updatedTrade = transitionEscrowReleaseState(

@@ -5,6 +5,7 @@ import {
 	supabaseServerSelect,
 	supabaseServerUpdate,
 	supabaseServerUpsert,
+	isSupabaseConfigured,
 } from "@/lib/supabase/server";
 import { RATE } from "@/lib/utils";
 import type {
@@ -44,6 +45,8 @@ export interface PaymentAttemptInfo {
 	failureReason?: string;
 	expiresAt: string;
 	verifiedAt?: string;
+	/** False when the last database write failed. */
+	saved?: boolean;
 	/** How the payment was confirmed. Only provider-backed values allow a release. */
 	verifiedVia?: "webhook" | "verify_api" | "simulated";
 	createdAt: string;
@@ -132,10 +135,10 @@ const webhookDeduplicationSet = new Set<string>();
 const tradeAuditStore = new Map<string, TradeAuditEventItem[]>();
 const activePeerOffers: PeerTradeOffer[] = [...initialPeerOffers];
 
-export function syncTradeToSupabase(trade: SharedTrade): void {
+export async function syncTradeToSupabase(trade: SharedTrade): Promise<void> {
 	const parentListingRef =
 		childTradeToParentListingMap.get(trade.tradeId) || null;
-	void supabaseServerUpsert(
+	await supabaseServerUpsert(
 		"trades",
 		{
 			trade_id: trade.tradeId,
@@ -206,25 +209,136 @@ export function syncListingToSupabase(
 	);
 }
 
-export function persistPaymentAttemptToSupabase(
-	attempt: PaymentAttemptInfo,
-): void {
-	void supabaseServerUpsert(
+/* Writes for one reference run in order, and callers can await them all before a
+ * serverless function returns (work left running afterwards may never finish). */
+const pendingAttemptWrites = new Map<string, Promise<void>>();
+
+async function findTradeUuid(tradeId: string): Promise<string | undefined> {
+	const rows = await supabaseServerSelect<{ id: string }>(
+		"trades",
+		`trade_id=eq.${encodeURIComponent(tradeId)}&select=id&limit=1`,
+	);
+	return rows[0]?.id;
+}
+
+async function writePaymentAttempt(attempt: PaymentAttemptInfo): Promise<void> {
+	if (!isSupabaseConfigured()) return;
+	let tradeUuid = await findTradeUuid(attempt.tradeId);
+	if (!tradeUuid) {
+		const trade = sharedTradesMap.get(attempt.tradeId);
+		if (trade) {
+			await syncTradeToSupabase(trade);
+			tradeUuid = await findTradeUuid(attempt.tradeId);
+		}
+	}
+	if (!tradeUuid) {
+		attempt.saved = false;
+		console.error(`payment record not saved: no database row for trade ${attempt.tradeId}`);
+		return;
+	}
+	const result = await supabaseServerUpsert(
 		"payment_attempts",
 		{
-			attempt_id: attempt.id,
+			id: attempt.id,
+			trade_uuid: tradeUuid,
 			trade_id: attempt.tradeId,
 			buyer_address: attempt.buyerAddress.toLowerCase(),
 			tx_ref: attempt.txRef,
+			idempotency_key: attempt.txRef,
 			expected_amount_minor: attempt.expectedAmountMinor,
 			expected_currency: attempt.expectedCurrency,
+			settled_amount_minor: attempt.settledAmountMinor ?? null,
 			status: attempt.status,
-			checkout_url: attempt.checkoutUrl,
+			checkout_url: attempt.checkoutUrl || null,
 			flw_tx_id: attempt.flwTxId || null,
+			failure_reason: attempt.failureReason ?? null,
+			verified_at: attempt.verifiedAt ?? null,
 			expires_at: attempt.expiresAt,
 		},
 		{ onConflict: "tx_ref" },
 	);
+	attempt.saved = result !== null;
+}
+
+export function persistPaymentAttemptToSupabase(attempt: PaymentAttemptInfo): Promise<void> {
+	const previous = pendingAttemptWrites.get(attempt.txRef) ?? Promise.resolve();
+	const next = previous
+		.then(() => writePaymentAttempt(attempt))
+		.catch((err) => {
+			attempt.saved = false;
+			console.error("payment record not saved:", err instanceof Error ? err.message : err);
+		});
+	pendingAttemptWrites.set(attempt.txRef, next);
+	return next;
+}
+
+/** Waits for every queued payment write. Call before a request handler returns. */
+export async function flushPaymentWrites(): Promise<void> {
+	await Promise.all([...pendingAttemptWrites.values()]);
+}
+
+interface PaymentAttemptRow {
+	id: string;
+	trade_id: string;
+	buyer_address: string;
+	tx_ref: string;
+	expected_amount_minor: number;
+	expected_currency: string;
+	status: PaymentAttemptInfo["status"];
+	checkout_url: string | null;
+	flw_tx_id: number | null;
+	expires_at: string;
+	created_at?: string;
+}
+
+function attemptFromRow(row: PaymentAttemptRow): PaymentAttemptInfo {
+	const cached = paymentAttemptsByRef.get(row.tx_ref);
+	if (cached) return cached;
+	const attempt: PaymentAttemptInfo = {
+		id: row.id,
+		tradeId: row.trade_id,
+		buyerAddress: row.buyer_address,
+		txRef: row.tx_ref,
+		flwTxId: row.flw_tx_id ?? undefined,
+		expectedAmountMinor: Number(row.expected_amount_minor),
+		expectedCurrency: row.expected_currency,
+		checkoutUrl: row.checkout_url ?? "",
+		// A reloaded "VERIFIED" row is never trusted on its own: it is re-checked
+		// with the provider before it can authorise a release.
+		status: row.status === "VERIFIED" ? "PENDING_VERIFICATION" : row.status,
+		expiresAt: row.expires_at,
+		createdAt: row.created_at ?? new Date().toISOString(),
+		saved: true,
+	};
+	paymentAttemptsByRef.set(attempt.txRef, attempt);
+	return attempt;
+}
+
+/** Restores a reloaded trade's open payment, which the trades table doesn't hold. */
+async function attachActivePayment(trade: SharedTrade): Promise<void> {
+	if (trade.activeTxRef) return;
+	const rows = await supabaseServerSelect<PaymentAttemptRow>(
+		"payment_attempts",
+		`trade_id=eq.${encodeURIComponent(trade.tradeId)}&status=in.(INITIATED,REDIRECT_READY,PENDING_VERIFICATION,VERIFIED)&order=created_at.desc&limit=1`,
+	);
+	if (rows[0]) trade.activeTxRef = attemptFromRow(rows[0]).txRef;
+}
+
+/**
+ * Loads recently opened payments from the database so a fresh server instance
+ * (serverless, or after a restart) can still check and settle them.
+ */
+export async function loadOpenPaymentsForWatch(): Promise<void> {
+	const since = new Date(Date.now() - 24 * 60 * 60 * 1_000).toISOString();
+	const rows = await supabaseServerSelect<PaymentAttemptRow>(
+		"payment_attempts",
+		`status=in.(REDIRECT_READY,PENDING_VERIFICATION,VERIFIED)&created_at=gt.${encodeURIComponent(since)}&order=created_at.desc&limit=25`,
+	);
+	for (const row of rows) {
+		const trade = await getOrHydrateSharedTrade(row.trade_id);
+		if (!trade || trade.lifecycleState === "COMPLETED" || trade.lifecycleState === "CANCELLED") continue;
+		if (!trade.activeTxRef) trade.activeTxRef = attemptFromRow(row).txRef;
+	}
 }
 
 export async function hydrateListingsFromSupabase(): Promise<void> {
@@ -745,7 +859,7 @@ function syncBothUserLedgers(trade: SharedTrade) {
 			}
 		}
 	}
-	syncTradeToSupabase(trade);
+	void syncTradeToSupabase(trade);
 }
 
 function syncOfferFromInventory(listingTradeId: string) {
@@ -1049,6 +1163,15 @@ export async function getOrHydrateSharedTrade(
 	tradeId: string,
 	address?: string,
 ): Promise<SharedTrade | undefined> {
+	const trade = await findOrLoadTrade(tradeId, address);
+	if (trade) await attachActivePayment(trade);
+	return trade;
+}
+
+async function findOrLoadTrade(
+	tradeId: string,
+	address?: string,
+): Promise<SharedTrade | undefined> {
 	let trade = getSharedTrade(tradeId);
 	if (trade) return trade;
 
@@ -1123,6 +1246,8 @@ export async function getOrHydrateSharedTrade(
 				payoutState: row.payout_state,
 				refundState: row.refund_state,
 				escrowState: row.escrow_state,
+				paymentDeadlineAt: (row as { payment_deadline_at?: string | null }).payment_deadline_at || undefined,
+				txHash: (row as { release_tx_hash?: string | null }).release_tx_hash || undefined,
 				termsLocked: true,
 				version: row.version || 1,
 				createdAt: row.created_at || "Recent",
@@ -1153,42 +1278,11 @@ export async function getOrHydratePaymentAttempt(
 ): Promise<PaymentAttemptInfo | undefined> {
 	const cached = paymentAttemptsByRef.get(txRef);
 	if (cached) return cached;
-	try {
-		const rows = await supabaseServerSelect<{
-			attempt_id: string;
-			trade_id: string;
-			buyer_address: string;
-			tx_ref: string;
-			expected_amount_minor: number;
-			expected_currency: string;
-			status: PaymentAttemptInfo["status"];
-			checkout_url: string | null;
-			flw_tx_id: number | null;
-			expires_at: string;
-			created_at?: string;
-		}>("payment_attempts", `tx_ref=eq.${encodeURIComponent(txRef)}&limit=1`);
-		const row = rows[0];
-		if (!row) return undefined;
-		const attempt: PaymentAttemptInfo = {
-			id: row.attempt_id,
-			tradeId: row.trade_id,
-			buyerAddress: row.buyer_address,
-			txRef: row.tx_ref,
-			flwTxId: row.flw_tx_id ?? undefined,
-			expectedAmountMinor: row.expected_amount_minor,
-			expectedCurrency: row.expected_currency,
-			checkoutUrl: row.checkout_url ?? "",
-			// A reloaded "VERIFIED" row has no settled amount or source in memory, so it
-			// is re-checked with the provider before it can authorise a release.
-			status: row.status === "VERIFIED" ? "PENDING_VERIFICATION" : row.status,
-			expiresAt: row.expires_at,
-			createdAt: row.created_at ?? new Date().toISOString(),
-		};
-		paymentAttemptsByRef.set(txRef, attempt);
-		return attempt;
-	} catch {
-		return undefined;
-	}
+	const rows = await supabaseServerSelect<PaymentAttemptRow>(
+		"payment_attempts",
+		`tx_ref=eq.${encodeURIComponent(txRef)}&limit=1`,
+	);
+	return rows[0] ? attemptFromRow(rows[0]) : undefined;
 }
 
 /**
@@ -1213,13 +1307,15 @@ export function getProviderConfirmedPayment(tradeId: string): PaymentAttemptInfo
 
 /** Trades the payment watcher should look at: open payments and confirmed-but-unreleased ones. */
 export function listTradesForPaymentWatch(): SharedTrade[] {
-	const out: SharedTrade[] = [];
-	for (const trade of sharedTradesMap.values()) {
-		if (!trade.activeTxRef) continue;
-		if (trade.lifecycleState === "AWAITING_PAYMENT") out.push(trade);
-		else if (trade.lifecycleState !== "COMPLETED" && getProviderConfirmedPayment(trade.tradeId)) out.push(trade);
-	}
-	return out;
+	const closed = new Set([
+		"OPEN",
+		"COMPLETED",
+		"CANCELLED",
+		"REFUND_PENDING",
+		"LATE_PAYMENT_REVIEW",
+		"DISPUTED",
+	]);
+	return [...sharedTradesMap.values()].filter((t) => t.activeTxRef && !closed.has(t.lifecycleState));
 }
 
 /**
@@ -1392,7 +1488,7 @@ export function createPeerOffer(
 		timestamp: "OPEN",
 	};
 	sellerLedger.unshift(sellerTx);
-	syncTradeToSupabase(shared);
+	void syncTradeToSupabase(shared);
 	const inv = sellerInventoryMap.get(newTradeId);
 	if (inv) syncListingToSupabase(inv, params.txHash);
 
@@ -1610,7 +1706,7 @@ export function takePeerOffer(
 	};
 
 	buyerLedger.unshift(tradeTx);
-	syncTradeToSupabase(activeShared);
+	void syncTradeToSupabase(activeShared);
 	syncListingToSupabase(inv);
 
 	return {
@@ -1902,6 +1998,8 @@ export function recordVerifiedFlutterwavePayment(params: {
 	source: "webhook" | "verify_api";
 	/** Local-dev simulation only; never allowed on mainnet. */
 	simulated?: boolean;
+	/** When the provider recorded the charge, so a late webhook isn't a late payment. */
+	paidAt?: string;
 	eventId?: string;
 }): {
 	trade: SharedTrade;
@@ -1969,6 +2067,7 @@ export function recordVerifiedFlutterwavePayment(params: {
 	if (params.amountMinor < attempt.expectedAmountMinor) {
 		attempt.status = "MISMATCH_HOLD";
 		attempt.failureReason = `Underpayment: received ${params.amountMinor} minor units, expected ${attempt.expectedAmountMinor}`;
+		void persistPaymentAttemptToSupabase(attempt);
 		trade.paymentState = "UNDERPAID";
 		trade.failureReason = attempt.failureReason;
 		appendAudit(
@@ -1991,6 +2090,7 @@ export function recordVerifiedFlutterwavePayment(params: {
 	if (params.amountMinor > attempt.expectedAmountMinor) {
 		attempt.status = "MISMATCH_HOLD";
 		attempt.failureReason = `Overpayment: received ${params.amountMinor} minor units, expected ${attempt.expectedAmountMinor}`;
+		void persistPaymentAttemptToSupabase(attempt);
 		trade.paymentState = "OVERPAID";
 		trade.failureReason = attempt.failureReason;
 		appendAudit(
@@ -2011,14 +2111,17 @@ export function recordVerifiedFlutterwavePayment(params: {
 	}
 
 	const now = new Date();
+	const providerTime = params.paidAt ? new Date(params.paidAt) : now;
+	const paidAt = Number.isNaN(providerTime.getTime()) || providerTime > now ? now : providerTime;
 	const isLate =
-		(trade.paymentDeadlineAt && now > new Date(trade.paymentDeadlineAt)) ||
-		now > new Date(attempt.expiresAt);
+		(trade.paymentDeadlineAt && paidAt > new Date(trade.paymentDeadlineAt)) ||
+		paidAt > new Date(attempt.expiresAt);
 
 	if (isLate) {
 		const prev = trade.lifecycleState;
 		attempt.status = "LATE_VERIFIED";
 		attempt.verifiedAt = now.toISOString();
+		void persistPaymentAttemptToSupabase(attempt);
 		trade.paymentState = "LATE_CONFIRMED";
 		trade.lifecycleState = "LATE_PAYMENT_REVIEW";
 		trade.failureReason =

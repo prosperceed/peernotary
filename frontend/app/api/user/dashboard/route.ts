@@ -40,7 +40,6 @@ import { RATE } from "@/lib/utils";
 import {
 	activateBuyerQueueEntry,
 	cancelBuyerQueueEntry,
-	cancelPeerTradeUser,
 	completePeerTrade,
 	createPeerOffer,
 	getActivePeerOffers,
@@ -54,6 +53,7 @@ import {
 	takePeerOffer,
 	verifyStrongerIdentity,
 } from "@/lib/trades/tradeStore";
+import { cancelOrderSafely } from "@/lib/payments/watcher";
 
 export async function GET(request: NextRequest) {
 	try {
@@ -344,7 +344,7 @@ export async function POST(request: NextRequest) {
 
 		if (body.action === "cancel_trade" && body.tradeId) {
 			try {
-				const cancelled = cancelPeerTradeUser(
+				const cancelled = await cancelOrderSafely(
 					body.tradeId,
 					user.walletAddress,
 					body.cancelReason,

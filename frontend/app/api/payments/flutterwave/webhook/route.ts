@@ -4,7 +4,12 @@ import {
 	verifyFlutterwaveTransactionServerSide,
 	verifyFlutterwaveWebhookSignature,
 } from "@/lib/payments/flutterwaveServer";
-import { getOrHydratePaymentAttempt, markPaymentAttemptFailed } from "@/lib/trades/tradeStore";
+import {
+	flushPaymentWrites,
+	getOrHydratePaymentAttempt,
+	getOrHydrateSharedTrade,
+	markPaymentAttemptFailed,
+} from "@/lib/trades/tradeStore";
 
 export async function POST(request: NextRequest) {
 	try {
@@ -56,14 +61,17 @@ export async function POST(request: NextRequest) {
 
 		const attempt = await getOrHydratePaymentAttempt(txRef);
 		if (!attempt) {
-			return NextResponse.json({
-				received: true,
-				processingStatus: "IGNORED_UNKNOWN_TX_REF",
-			});
+			// 404 (not 200) so Flutterwave retries if this was a database hiccup.
+			return NextResponse.json(
+				{ received: true, processingStatus: "UNKNOWN_TX_REF" },
+				{ status: 404 },
+			);
 		}
 
 		if (statusStr === "failed" || statusStr === "cancelled") {
+			await getOrHydrateSharedTrade(attempt.tradeId);
 			markPaymentAttemptFailed(txRef, `Provider reported the charge as ${statusStr}`);
+			await flushPaymentWrites();
 			return NextResponse.json({ received: true, eventId, processingStatus: "MARKED_FAILED" });
 		}
 		if (statusStr !== "successful") {

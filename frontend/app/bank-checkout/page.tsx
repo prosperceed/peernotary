@@ -101,6 +101,8 @@ function friendlyPaymentError(raw: string | undefined): string {
 	const msg = raw ?? "";
 	if (msg.includes("FLUTTERWAVE_TIMEOUT") || msg.includes("REQUEST_TIMEOUT"))
 		return "The payment provider is taking too long to respond. Please try again.";
+	if (msg.includes("PAYMENT_RECORD_NOT_SAVED"))
+		return "We couldn't record this payment safely, so it wasn't started. No money was taken. Please try again shortly.";
 	if (msg.includes("FLUTTERWAVE_UNREACHABLE"))
 		return "We couldn't reach the payment provider. Check your connection and try again.";
 	if (msg.includes("FLUTTERWAVE_CHECKOUT_FAILED"))

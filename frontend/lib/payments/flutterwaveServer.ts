@@ -6,7 +6,9 @@ import { getPaymentMode, getServerNetworkSecrets, type PaymentMode } from "@/lib
 import {
 	completePeerTrade,
 	createOrReuseCheckoutAttempt,
+	flushPaymentWrites,
 	getOrHydratePaymentAttempt,
+	getOrHydrateSharedTrade,
 	getProviderConfirmedPayment,
 	getSharedTrade,
 	persistPaymentAttemptToSupabase,
@@ -189,7 +191,13 @@ export async function initializeFlutterwaveStandardCheckout(params: {
 			},
 		});
 		attempt.checkoutUrl = link;
-		persistPaymentAttemptToSupabase(attempt);
+		await persistPaymentAttemptToSupabase(attempt);
+		// Never send a buyer to pay for something that can't be tracked: without the
+		// record, another server instance couldn't match the payment and release.
+		if (attempt.saved === false) {
+			attempt.checkoutUrl = "";
+			throw new Error("PAYMENT_RECORD_NOT_SAVED");
+		}
 		return { attempt, hostedMode: "live_api", paymentMode };
 	}
 
@@ -211,6 +219,13 @@ export async function verifyFlutterwaveTransactionServerSide(params: {
 	if (attempt.tradeId !== params.tradeId) {
 		throw new Error("CROSS_TRADE_TX_REF_MISMATCH");
 	}
+	// A webhook or cron call may land on an instance that has never seen this trade.
+	const known = await getOrHydrateSharedTrade(params.tradeId);
+	if (!known) throw new Error("TRADE_NOT_FOUND");
+	if (known.lifecycleState === "COMPLETED") {
+		return { trade: known, attempt, deduplicated: true };
+	}
+	known.activeTxRef ??= params.txRef;
 
 	const secretKey = getFlwSecretKey();
 	if (secretKey) {
@@ -241,6 +256,7 @@ export async function verifyFlutterwaveTransactionServerSide(params: {
 					status?: string;
 					amount?: number | string;
 					currency?: string;
+					created_at?: string;
 				};
 			};
 
@@ -264,7 +280,9 @@ export async function verifyFlutterwaveTransactionServerSide(params: {
 					amountMinor: verifiedAmountMinor,
 					currency: verifiedCurrency,
 					source: "verify_api",
+					paidAt: payload.data.created_at,
 				});
+				await flushPaymentWrites();
 
 				if (record.trade.paymentState === "CONFIRMED") {
 					const completedTrade = await settleAndReleaseEscrowAfterPaymentConfirmed({

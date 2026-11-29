@@ -6,8 +6,13 @@ import {
 	verifyFlutterwaveTransactionServerSide,
 } from "@/lib/payments/flutterwaveServer";
 import {
+	cancelPeerTradeUser,
+	flushPaymentWrites,
+	getOrHydratePaymentAttempt,
+	getOrHydrateSharedTrade,
 	getProviderConfirmedPayment,
 	listTradesForPaymentWatch,
+	loadOpenPaymentsForWatch,
 	markPaymentAttemptFailed,
 	reconcileExpiredTrades,
 } from "@/lib/trades/tradeStore";
@@ -41,6 +46,8 @@ export interface WatchSummary {
 
 const lastChecked = new Map<string, number>();
 const MIN_RECHECK_MS = 10_000;
+/* cron-job.org gives up after 30s, so a full pass stops starting new checks early. */
+const PASS_BUDGET_MS = 18_000;
 let passInFlight: Promise<WatchSummary> | null = null;
 
 async function watchTrade(tradeId: string, txRef: string, lifecycleState: string, summary: WatchSummary) {
@@ -55,8 +62,6 @@ async function watchTrade(tradeId: string, txRef: string, lifecycleState: string
 		summary.retried.push(tradeId);
 		return;
 	}
-
-	if (lifecycleState !== "AWAITING_PAYMENT") return;
 
 	const status = await getFlutterwaveChargeStatus(txRef);
 	if (status.state === "successful") {
@@ -79,9 +84,15 @@ export async function reconcilePayments(opts: { tradeId?: string; force?: boolea
 	const run = async (): Promise<WatchSummary> => {
 		const summary: WatchSummary = { checked: 0, released: [], failed: [], retried: [], expired: [], errors: [] };
 		const now = Date.now();
-		const trades = listTradesForPaymentWatch().filter((t) => !opts.tradeId || t.tradeId === opts.tradeId);
+		// Pick up payments opened by other server instances or before a restart.
+		if (!opts.tradeId) await loadOpenPaymentsForWatch();
+		// Least recently checked first, so a busy queue is covered over several passes.
+		const trades = listTradesForPaymentWatch()
+			.filter((t) => !opts.tradeId || t.tradeId === opts.tradeId)
+			.sort((a, b) => (lastChecked.get(a.tradeId) ?? 0) - (lastChecked.get(b.tradeId) ?? 0));
 
 		for (const trade of trades) {
+			if (Date.now() - now > PASS_BUDGET_MS) break;
 			if (!opts.force && now - (lastChecked.get(trade.tradeId) ?? 0) < MIN_RECHECK_MS) continue;
 			lastChecked.set(trade.tradeId, now);
 			summary.checked += 1;
@@ -95,6 +106,7 @@ export async function reconcilePayments(opts: { tradeId?: string; force?: boolea
 		}
 
 		if (!opts.tradeId) summary.expired = reconcileExpiredTrades().expiredCancelled;
+		await flushPaymentWrites();
 		if (summary.errors.length) console.error("payment watcher errors", summary.errors);
 		return summary;
 	};
@@ -104,6 +116,44 @@ export async function reconcilePayments(opts: { tradeId?: string; force?: boolea
 		passInFlight = null;
 	});
 	return passInFlight;
+}
+
+/**
+ * Cancels an order only once the provider has been asked about its payment, so a
+ * paid order can never be cancelled out from under the buyer.
+ */
+export async function cancelOrderSafely(tradeId: string, callerAddress: string, reason?: string) {
+	const trade = await getOrHydrateSharedTrade(tradeId, callerAddress);
+	if (!trade) throw new Error("TRADE_NOT_FOUND");
+	const caller = callerAddress.toLowerCase();
+	const isSeller = trade.sellerAddress.toLowerCase() === caller;
+	const isBuyer = trade.buyerAddress?.toLowerCase() === caller;
+	if (!isSeller && !isBuyer) throw new Error("CALLER_NOT_AUTHORIZED_TO_CANCEL");
+
+	if (trade.activeTxRef && trade.lifecycleState !== "COMPLETED") {
+		await getOrHydratePaymentAttempt(trade.activeTxRef);
+		const status = await getFlutterwaveChargeStatus(trade.activeTxRef);
+		if (status.state === "successful") {
+			// The money has been paid: release instead of cancelling.
+			await verifyFlutterwaveTransactionServerSide({
+				tradeId,
+				txRef: trade.activeTxRef,
+				flwTransactionId: status.flwTxId,
+			});
+			throw new Error("CANNOT_CANCEL_CONFIRMED_PAYMENT: the buyer has paid; the USDC is being released");
+		}
+		const windowOpen = !!trade.paymentDeadlineAt && new Date(trade.paymentDeadlineAt) > new Date();
+		// A checkout is open: only the buyer may abandon it before the window closes.
+		if (isSeller && !isBuyer && windowOpen && status.state !== "failed") {
+			throw new Error("PAYMENT_WINDOW_OPEN: wait for the buyer's payment window to end before cancelling");
+		}
+		if (status.state === "unknown" && process.env.FLW_ALLOW_SIMULATED_PAYMENTS !== "true") {
+			throw new Error("PAYMENT_STATUS_UNKNOWN: couldn't check the payment provider; try again shortly");
+		}
+	}
+	const cancelled = cancelPeerTradeUser(tradeId, callerAddress, reason);
+	await flushPaymentWrites();
+	return cancelled;
 }
 
 let timerStarted = false;

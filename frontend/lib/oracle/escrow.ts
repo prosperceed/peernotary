@@ -330,6 +330,8 @@ export function paymentProofId(kind: string, tradeId: string, reference: string)
 export async function verifyEscrowTx(
   hash: string,
   events: string[] = ["TradeCompleted"],
+  /** When given, a TradeCompleted event must pay this buyer this exact order amount. */
+  expected?: { buyer: string; amountUnits: bigint },
 ): Promise<boolean> {
   if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) return false;
   const receipt = await provider.getTransactionReceipt(hash).catch(() => null);
@@ -339,7 +341,12 @@ export async function verifyEscrowTx(
     if (log.address.toLowerCase() !== escrowAddress().toLowerCase()) return false;
     try {
       const parsed = escrowInterface.parseLog(log);
-      return !!parsed && events.includes(parsed.name);
+      if (!parsed || !events.includes(parsed.name)) return false;
+      if (!expected) return true;
+      return (
+        String(parsed.args.buyer).toLowerCase() === expected.buyer.toLowerCase() &&
+        BigInt(parsed.args.amountAfterFee) + BigInt(parsed.args.fee) === expected.amountUnits
+      );
     } catch {
       return false;
     }

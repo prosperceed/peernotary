@@ -93,7 +93,12 @@ export async function supabaseServerUpsert<T = Record<string, unknown>>(
 			cache: "no-store",
 			signal: AbortSignal.timeout(6_000),
 		});
-		if (!res.ok) return null;
+		if (!res.ok) {
+			// Never swallow a failed write silently: it is how payment records got lost.
+			const detail = await res.text().catch(() => "");
+			console.error(`supabase upsert into ${table} failed: HTTP ${res.status} ${detail.slice(0, 300)}`);
+			return null;
+		}
 		if (!options?.returnRepresentation) return [];
 		const data = (await res.json()) as unknown;
 		return Array.isArray(data) ? (data as T[]) : [];
@@ -225,3 +230,9 @@ export function mintSupabaseWalletJwt(params: {
 
 	return `${header}.${payload}.${signature}`;
 }
+
+/** True when server-side persistence is configured. */
+export function isSupabaseConfigured(): boolean {
+	return getSupabaseServerConfig() !== null;
+}
+

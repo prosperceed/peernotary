@@ -483,6 +483,7 @@ export default function GlobalNav() {
 
 	const navLinks: { label: string; view: View; source: string }[] = [
 		{ label: "Home", view: "home", source: "/" },
+		{ label: "About", view: "about", source: "/about" },
 		{ label: "Trade", view: "trade", source: "/trade" },
 		{ label: "Dashboard", view: "dashboard", source: "/dashboard" },
 		{ label: "Docs", view: "docs", source: "/docs" },

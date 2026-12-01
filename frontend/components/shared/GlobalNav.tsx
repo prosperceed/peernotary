@@ -475,6 +475,7 @@ export default function GlobalNav() {
 		if (path.startsWith("/trade") || path.startsWith("/bank-checkout")) return "trade";
 		if (path.startsWith("/dev")) return "dev";
 		if (path.startsWith("/docs")) return "docs";
+		if (path.startsWith("/about")) return "about";
 		return path === "/" ? "home" : null;
 	};
 

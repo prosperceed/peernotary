@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { motion, useReducedMotion, type Variants } from "framer-motion";
 import { ArrowRight, Banknote, Clock3, FileCheck2, Landmark, Layers, Lock, Zap } from "lucide-react";
+import HeroMessage from "@/components/home/HeroMessage";
 import HowItWorks from "@/components/home/HowItWorks";
+import SettlementLayer from "@/components/home/SettlementLayer";
 import WaveLines from "@/components/home/WaveLines";
 
 const EASE = [0.16, 1, 0.3, 1] as const;
@@ -243,17 +245,10 @@ export default function Homepage() {
 				<WaveLines className="pointer-events-none absolute inset-x-0 top-[34%] h-[420px] w-full" />
 				<div className="relative mx-auto grid max-w-9xl items-center gap-12 px-6 pb-16 pt-12 md:pt-20 lg:grid-cols-[1.08fr_1fr] lg:gap-8 lg:pb-20">
 					<motion.div variants={stagger} initial={reduce ? false : "hidden"} animate="show">
-						<motion.h1
-							variants={fadeUp}
-							className="max-w-xl text-[38px] font-bold leading-[1.1] text-ink sm:text-[48px] lg:text-[52px]"
-						>
-							Swap USDC and fiat with escrow that pays on proof.
-						</motion.h1>
-						<motion.p variants={fadeUp} className="mt-6 max-w-lg text-[15px] leading-relaxed text-ink-2">
-							PeerNotary locks the seller&apos;s USDC on Arc and releases it only when the buyer&apos;s bank payment
-							is proven. Buy from funded offers or sell at your own rate, paying from your local bank.
-						</motion.p>
-						<motion.div variants={fadeUp} className="mt-9 flex flex-col gap-3 sm:flex-row sm:items-center">
+						<motion.div variants={fadeUp}>
+							<HeroMessage />
+						</motion.div>
+						<motion.div variants={fadeUp} className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
 							<Link href="/trade" className="btn-primary h-12 w-full px-6 sm:w-auto">
 								<Zap size={16} strokeWidth={2.2} />
 								Start trading for free
@@ -290,6 +285,8 @@ export default function Homepage() {
 				</motion.div>
 			</section>
 
+			<SettlementLayer />
+
 			{/* Features */}
 			<section className="mx-auto max-w-9xl px-6 py-20">
 				<div className="grid items-center gap-14 lg:grid-cols-[1.05fr_1fr]">
@@ -319,7 +316,7 @@ export default function Homepage() {
 						viewport={{ once: true, margin: "-40px" }}
 						transition={{ duration: 0.7, ease: EASE }}
 					>
-						<p className="kicker">Take the risk out</p>
+						<p className="kicker">Live today · USDC ⇄ fiat</p>
 						<h2 className="mt-5 text-[34px] font-bold leading-[1.15] text-ink sm:text-[40px]">
 							The safer way to move between USDC and fiat.
 						</h2>

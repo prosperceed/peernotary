@@ -16,11 +16,11 @@ const mono = JetBrains_Mono({ subsets: ["latin"], weight: ["400", "500"], variab
 
 export const metadata: Metadata = {
 	title: {
-		default: "PeerNotary · USDC to fiat, settled on proof",
+		default: "PeerNotary · Trust and settlement for programmable money",
 		template: "%s · PeerNotary",
 	},
 	description:
-		"Peer-to-peer USDC and fiat trading. The seller's USDC is held in escrow on Arc and released only when the buyer's bank payment is proven.",
+		"PeerNotary settles programmable money against real-world proof. Funds wait in escrow on Arc and move only when the off-chain event is proven, starting with USDC to fiat.",
 };
 
 export default function RootLayout({
